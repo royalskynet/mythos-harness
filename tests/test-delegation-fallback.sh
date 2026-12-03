@@ -12,106 +12,27 @@
 #   否則 "provider not configured" 整棒作廢；active mythos 正本是 v12 providers dict。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-fail=0 n=0
-for f in profiles/mythos/config.yaml; do
-  n=$((n+1))
-  python3 - "$f" <<'PY' || fail=1
-import re
+fail=0
+python3 - profiles/mythos/config.yaml profiles/mythos-worker/config.yaml <<'PY' || fail=1
 import sys
-
-
-def _mini_load(text):
-    # 最小 YAML 子集：本 repo config 只用 map、scalar list、map list（CI 乾淨環境沒有 PyYAML）
-    toks = []
-    for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        cut = raw.find(" #")
-        line = (raw[:cut] if cut != -1 else raw).rstrip()
-        toks.append((len(line) - len(line.lstrip(" ")), line.strip()))
-    pos = [0]
-
-    def scalar(v):
-        v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-            return v[1:-1]
-        if v in ("true", "yes"):
-            return True
-        if v in ("false", "no"):
-            return False
-        if v in ("", "null", "~"):
-            return None
-        try:
-            return int(v)
-        except ValueError:
-            try:
-                return float(v)
-            except ValueError:
-                return v
-
-    def parse(min_indent):
-        if pos[0] >= len(toks) or toks[pos[0]][0] < min_indent:
-            return None
-        ind0, c0 = toks[pos[0]]
-        if c0.startswith("- "):
-            out = []
-            while pos[0] < len(toks):
-                ind, c = toks[pos[0]]
-                if ind != ind0 or not c.startswith("- "):
-                    break
-                pos[0] += 1
-                item = c[2:]
-                if re.match(r"^[^\s:]+:\s*", item):
-                    k, _, v = item.partition(":")
-                    d = {k.strip(): scalar(v)}
-                    sub = parse(ind0 + 2)
-                    if isinstance(sub, dict):
-                        d.update(sub)
-                    out.append(d)
-                else:
-                    out.append(scalar(item))
-            return out
-        out = {}
-        while pos[0] < len(toks):
-            ind, c = toks[pos[0]]
-            if ind != ind0 or c.startswith("- ") or ":" not in c:
-                break
-            k, _, v = c.partition(":")
-            pos[0] += 1
-            out[k.strip()] = scalar(v) if v.strip() else parse(ind0 + 1)
-        return out
-
-    r = parse(0) or {}
-    assert pos[0] == len(toks), "mini yaml: 未吃完（不支援的語法）"
-    return r
-
 
 try:
     import yaml
 except ImportError:
-    yaml = None
-# 自測：block scalar 等未支援語法必須丟例外，不能靜默吃一半
-try:
-    _mini_load("note: |\n  block scalar\n")
-except AssertionError:
-    pass
-else:
-    print("FAIL: 迷你 parser 吃下 block scalar 沒丟例外")
-    sys.exit(1)
-cfg = yaml.safe_load(open(sys.argv[1])) if yaml else _mini_load(open(sys.argv[1]).read())
-f = sys.argv[1]
-legacy_named = {p.get("name") for p in (cfg.get("custom_providers") or []) if isinstance(p, dict)}
-providers_cfg = cfg.get("providers") or {}
-providers_named = set(providers_cfg) if isinstance(providers_cfg, dict) else set()
-named = legacy_named | providers_named
-core = {"opencode-go", "openrouter", "anthropic", "openai", "google", "copilot", "nous", "ollama"}
-if f == "profiles/mythos/config.yaml":
-    if cfg.get("custom_providers") is not None:
-        print(f"FAIL: {f} 仍用退役的 custom_providers list（active mythos 要用 v12 providers dict）"); sys.exit(1)
-    if "omniroute" not in providers_named:
-        print(f"FAIL: {f} providers dict 未註冊 omniroute"); sys.exit(1)
+    sys.exit("FAIL: 需要 PyYAML；請在測試用的 Python 環境執行 python3 -m pip install PyYAML")
 
-def check_chain(chain, where):
+
+core = {"opencode-go", "openrouter", "anthropic", "openai", "google", "copilot", "nous", "ollama"}
+
+
+def provider_names(cfg):
+    legacy_named = {p.get("name") for p in (cfg.get("custom_providers") or []) if isinstance(p, dict)}
+    providers_cfg = cfg.get("providers") or {}
+    providers_named = set(providers_cfg) if isinstance(providers_cfg, dict) else set()
+    return providers_named, legacy_named | providers_named
+
+
+def check_chain(chain, where, f, named):
     ok = True
     if not chain:
         print(f"FAIL: {f} {where} 沒有 fallback 鏈"); return False
@@ -134,129 +55,68 @@ def check_chain(chain, where):
             print(f"FAIL: {f} {where} 的 {prov} 撞名 core provider"); ok = False
     return ok
 
-ok = True
-ok &= check_chain((cfg.get("delegation") or {}).get("fallback_providers"), "delegation.fallback_providers")
-primary = str((cfg.get("delegation") or {}).get("model") or "")
-if not primary.endswith("-free"):
-    print(f"FAIL: {f} delegation.model 是 {primary}（要 *-free：配額死時子代理先白撞 429、再落到慢的 oo 腿）"); ok = False
 
-ok &= check_chain(cfg.get("fallback_providers"), "頂層 fallback_providers")
+def check_active(cfg, f):
+    providers_named, named = provider_names(cfg)
+    if cfg.get("custom_providers") is not None:
+        print(f"FAIL: {f} 仍用退役的 custom_providers list（active mythos 要用 v12 providers dict）"); return False
+    if "omniroute" not in providers_named:
+        print(f"FAIL: {f} providers dict 未註冊 omniroute"); return False
+
+    delegation = cfg.get("delegation") or {}
+    ok = check_chain(delegation.get("fallback_providers"), "delegation.fallback_providers", f, named)
+    primary = str(delegation.get("model") or "")
+    if not primary.endswith("-free"):
+        print(f"FAIL: {f} delegation.model 是 {primary}（要 *-free：配額死時子代理先白撞 429、再落到慢的 oo 腿）"); ok = False
+    ok &= check_chain(cfg.get("fallback_providers"), "頂層 fallback_providers", f, named)
+    return ok
+
+
+def worker_unregistered_providers(cfg):
+    _, named = provider_names(cfg)
+    chain = cfg.get("fallback_providers") or []
+    return [e.get("provider") for e in chain if e.get("provider") not in core | named]
+
+
+example = yaml.safe_load("""\
+note: |
+  block scalar
+fallback_providers:
+- provider: unregistered
+- provider: opencode-go
+- provider: omniroute
+custom_providers:
+- name: omniroute
+""")
+if worker_unregistered_providers(example) != ["unregistered"]:
+    sys.exit("FAIL: 含多行文字及無縮排清單的 YAML 未正確辨識未註冊 provider")
+
+active, worker = sys.argv[1:]
+with open(active, encoding="utf-8") as profile:
+    ok = check_active(yaml.safe_load(profile), active)
+# mythos-worker 也要：它的 fallback 照樣引用 omniroute
+with open(worker, encoding="utf-8") as profile:
+    missing = worker_unregistered_providers(yaml.safe_load(profile))
+if missing:
+    print(f"FAIL: {worker} fallback 引用未註冊 provider：{missing}")
+    ok = False
 sys.exit(0 if ok else 1)
 PY
-done
-# mythos-worker 也要：它的 fallback 照樣引用 omniroute
-for f in profiles/mythos-worker/config.yaml; do
-  n=$((n+1))
-  python3 - "$f" <<'PY' || fail=1
-import re
-import sys
-
-
-def _mini_load(text):
-    # 最小 YAML 子集：本 repo config 只用 map、scalar list、map list（CI 乾淨環境沒有 PyYAML）
-    toks = []
-    for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        cut = raw.find(" #")
-        line = (raw[:cut] if cut != -1 else raw).rstrip()
-        toks.append((len(line) - len(line.lstrip(" ")), line.strip()))
-    pos = [0]
-
-    def scalar(v):
-        v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-            return v[1:-1]
-        if v in ("true", "yes"):
-            return True
-        if v in ("false", "no"):
-            return False
-        if v in ("", "null", "~"):
-            return None
-        try:
-            return int(v)
-        except ValueError:
-            try:
-                return float(v)
-            except ValueError:
-                return v
-
-    def parse(min_indent):
-        if pos[0] >= len(toks) or toks[pos[0]][0] < min_indent:
-            return None
-        ind0, c0 = toks[pos[0]]
-        if c0.startswith("- "):
-            out = []
-            while pos[0] < len(toks):
-                ind, c = toks[pos[0]]
-                if ind != ind0 or not c.startswith("- "):
-                    break
-                pos[0] += 1
-                item = c[2:]
-                if re.match(r"^[^\s:]+:\s*", item):
-                    k, _, v = item.partition(":")
-                    d = {k.strip(): scalar(v)}
-                    sub = parse(ind0 + 2)
-                    if isinstance(sub, dict):
-                        d.update(sub)
-                    out.append(d)
-                else:
-                    out.append(scalar(item))
-            return out
-        out = {}
-        while pos[0] < len(toks):
-            ind, c = toks[pos[0]]
-            if ind != ind0 or c.startswith("- ") or ":" not in c:
-                break
-            k, _, v = c.partition(":")
-            pos[0] += 1
-            out[k.strip()] = scalar(v) if v.strip() else parse(ind0 + 1)
-        return out
-
-    r = parse(0) or {}
-    assert pos[0] == len(toks), "mini yaml: 未吃完（不支援的語法）"
-    return r
-
-
-try:
-    import yaml
-except ImportError:
-    yaml = None
-# 自測：block scalar 等未支援語法必須丟例外，不能靜默吃一半
-try:
-    _mini_load("note: |\n  block scalar\n")
-except AssertionError:
-    pass
-else:
-    print("FAIL: 迷你 parser 吃下 block scalar 沒丟例外")
-    sys.exit(1)
-cfg = yaml.safe_load(open(sys.argv[1])) if yaml else _mini_load(open(sys.argv[1]).read())
-f = sys.argv[1]
-legacy_named = {p.get("name") for p in (cfg.get("custom_providers") or []) if isinstance(p, dict)}
-providers_cfg = cfg.get("providers") or {}
-providers_named = set(providers_cfg) if isinstance(providers_cfg, dict) else set()
-named = legacy_named | providers_named
-chain = cfg.get("fallback_providers") or []
-missing = [e.get("provider") for e in chain
-           if e.get("provider") not in ("opencode-go","openrouter","anthropic","openai","google","copilot","nous","ollama")
-           and e.get("provider") not in named]
-if missing:
-    print(f"FAIL: {f} fallback 引用未註冊 provider：{missing}"); sys.exit(1)
-PY
-done
 # 行為層：router-guard 的 ALLOWED 白名單是純聊天的機械邊界（派工＋查記憶＋memory，其他全擋）
 python3 - <<'PY' || fail=1
 import sys; sys.path.insert(0, "profiles/mythos/plugins/router-guard")
 import importlib.util
 spec = importlib.util.spec_from_file_location("guard", "profiles/mythos/plugins/router-guard/__init__.py")
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
-assert g.ALLOWED == frozenset({"delegate_task", "mythos_recall", "memory"}), f"ALLOWED 變了：{g.ALLOWED}"
+if g.ALLOWED != frozenset({"delegate_task", "mythos_recall", "memory"}):
+    sys.exit(f"FAIL: ALLOWED 變了：{g.ALLOWED}")
 for t in ("terminal", "read_file", "write_file", "patch", "process_manage", "mcp__browse__execute"):
     r = g._on_pre_tool_call(tool_name=t, args={}, session_id="router-test")
-    assert r and r.get("action") == "block", f"應 block：{t}"
+    if not r or r.get("action") != "block":
+        sys.exit(f"FAIL: 應 block：{t}")
 r = g._on_pre_tool_call(tool_name="delegate_task", args={"goal": "g"}, session_id="router-test")
-assert r and r.get("action") == "modify" and r["args"].get("background") is True, "派工要強制 background"
+if not r or r.get("action") != "modify" or r["args"].get("background") is not True:
+    sys.exit("FAIL: 派工要強制 background")
 PY
-[ "$n" -gt 0 ] || { echo "FAIL: 沒找到任何 profile 設定"; exit 1; }
-[ "$fail" = 0 ] && echo "DELEGATION-FALLBACK PASS ($n)"
+[ "$fail" = 0 ] && echo "DELEGATION-FALLBACK PASS (2)"
 exit "$fail"
