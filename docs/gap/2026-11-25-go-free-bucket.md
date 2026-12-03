@@ -36,7 +36,9 @@
 opencode-go 池只有一把 key → 任一 model（例 deepseek-v4.1-flash）429，
 `beam-free`／`hy4-flash-free`／`iceman-contributor-free` 等兄弟腿同死
 （11-25 00:58 實測三腿全「credential pool is exhausted」被 skip，只剩 omniroute 活）。
-要分帳只有兩條路：拆 provider（不同 provider 名／custom_providers 不同 name 才分池），
-或同一 provider 掛多把 key（多 entry 輪替）。同 provider 同 key 換 model 名沒用。
+不同的 provider 名（含 custom_providers 的 name）只會分開 Hermes 的憑證池，
+不會拆開上游配額：共用同一把 key 時，即使另一個池還能送出請求，仍會撞上相同的配額限制。
+要讓備援不受同一配額限制，須使用上游獨立計算的配額，例如同一 provider 輪替使用
+配額彼此獨立的 key，或改走另一個上游服務。只換 model 名或 provider 名都不會增加配額。
 
 本輪只寫結論，不改設定。
