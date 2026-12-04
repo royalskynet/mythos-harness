@@ -1,17 +1,9 @@
 model:
-  default: beam-free
+  default: deepseek-v4.1-flash
   provider: opencode-go
   base_url: https://opencode.ai/zen/go/v1
   api_mode: chat_completions
 fallback_providers:
-  - provider: opencode-go
-    model: deepseek-v4.1-flash
-  - provider: opencode-go
-    model: glm-5.3-flash
-  - provider: opencode-go
-    model: beam-free
-  - provider: opencode-go
-    model: iceman-contributor-free
   # 11-25：429 會把 Go 憑證標 exhausted、同 provider 棒全被 _candidate_pool_exhausted 跳過；
   # 配額死時只有非 Go 腿活得下來。
   - provider: omniroute
@@ -86,9 +78,9 @@ delegation:
   compression_threshold_tokens: 32000  # 11-12 省 token：子代理自己的壓縮門檻
   max_summary_chars: 3000  # 11-12 省 token：子代理回報給主對話的上限，全文另存磁碟
   provider: opencode-go
-  # 11-25b：主棒改免費層（跟 Router 同路）。deepseek 配額死時子代理不再先白撞 429、
-  # 也不會落到 nim-pool 等幾分鐘；配額恢復後 deepseek 在鏈裡仍當品質腿。
-  model: hy4-flash-free
+  # 12-04：Go 免費棒實測全失效（hy4/beam/longcat deprecated 或未納入、glm 權限關、
+  # contributor tier 有訓練資料疑慮），主棒翻回 deepseek；非 Go 腿只做配額死時活路。
+  model: deepseek-v4.1-flash
   max_iterations: 40
   # 11-11：interim_assistant_messages 關掉後，gateway_mode 預設 auto 會把派工改成同回合等待
   # （tools/delegate_tool_config.py gateway_delegation_inline），Router 整回合卡住、新訊息排隊。明寫 background。
@@ -97,12 +89,6 @@ delegation:
   # （scoped_fallback_chain pinned → 不用 parent 鏈），鏈要寫在 delegation 自己底下。
   # 沒寫時 429 一跳就死（11-25 00:23 兩個子代理各 1.2s 陣亡）。階梯照 worker：of 免費層 → oo 自有 key。
   fallback_providers:
-    - provider: opencode-go
-      model: beam-free
-    - provider: opencode-go
-      model: iceman-contributor-free
-    - provider: opencode-go
-      model: deepseek-v4.1-flash
     - provider: omniroute
       model: nim-pool      # 殿後：跨 provider 活路，但 NIM 池冷啟動可能幾分鐘，只當最後手段
       base_url: http://127.0.0.1:20130/v1
