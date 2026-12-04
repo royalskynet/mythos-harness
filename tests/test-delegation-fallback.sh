@@ -36,10 +36,10 @@ def check_chain(chain, where, f, named):
     ok = True
     if not chain:
         print(f"FAIL: {f} {where} 沒有 fallback 鏈"); return False
-    go_free = [e for e in chain if e.get("provider") == "opencode-go" and str(e.get("model","")).endswith("-free")]
+    dead = {"hy4-flash-free", "beam-free", "longcat-2.5-free", "glm-5.3-flash", "iceman-contributor-free"}
     non_go = [e for e in chain if e.get("provider") not in ("opencode-go", None)]
-    if not go_free:
-        print(f"FAIL: {f} {where} 沒有 opencode-go *-free 棒"); ok = False
+    if any(e.get("model") in dead for e in chain):
+        print(f"FAIL: {f} {where} 含 12-04 實測失效或隱私阻擋的 Go 棒"); ok = False
     if not non_go:
         print(f"FAIL: {f} {where} 全是 opencode-go：429 毒憑證池時全鏈同死"); ok = False
     seen = set()
@@ -66,8 +66,8 @@ def check_active(cfg, f):
     delegation = cfg.get("delegation") or {}
     ok = check_chain(delegation.get("fallback_providers"), "delegation.fallback_providers", f, named)
     primary = str(delegation.get("model") or "")
-    if not primary.endswith("-free"):
-        print(f"FAIL: {f} delegation.model 是 {primary}（要 *-free：配額死時子代理先白撞 429、再落到慢的 oo 腿）"); ok = False
+    if primary != "deepseek-v4.1-flash":
+        print(f"FAIL: {f} delegation.model 是 {primary}（12-04 實測後主棒應為 deepseek-v4.1-flash）"); ok = False
     ok &= check_chain(cfg.get("fallback_providers"), "頂層 fallback_providers", f, named)
     return ok
 
